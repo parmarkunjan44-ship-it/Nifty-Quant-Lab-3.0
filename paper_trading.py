@@ -14,6 +14,9 @@ import json
 import sqlite3
 from typing import Iterable, Optional
 
+PDHL_SL_BUFFER_POINTS = 10.0
+PDHL_REWARD_RISK = 5.0
+
 
 @dataclass(frozen=True)
 class OptionCandidate:
@@ -211,24 +214,26 @@ def select_option_contract_with_spot(
 
 def build_trade_plan(
     signal: dict, next_candle: dict, candidates: Iterable[OptionCandidate],
-    capital: float, sl_buffer: float = 10.0, risk_fraction: float = 0.02,
-    reward_risk: float = 5.0, now: Optional[datetime] = None
+    capital: float, risk_fraction: float = 0.02,
+    now: Optional[datetime] = None
 ) -> Optional[PaperTradePlan]:
     """Convert a confirmed PDHL signal into a paper-trade plan.
 
     Signal fields: datetime, signal (LONG/SHORT), setup, low, high.
     Next candle fields: datetime, open. Spot SL uses the original signal candle
-    extreme plus/minus the configured buffer.
+    extreme plus/minus the fixed 10-point buffer; target is fixed at 5R.
     """
     side = str(signal.get("signal", "")).upper()
     if side not in {"LONG", "SHORT"}:
         raise ValueError("signal must be LONG or SHORT")
     entry = float(next_candle["open"])
-    stop = float(signal["low"]) - sl_buffer if side == "LONG" else float(signal["high"]) + sl_buffer
+    stop = (float(signal["low"]) - PDHL_SL_BUFFER_POINTS if side == "LONG"
+            else float(signal["high"]) + PDHL_SL_BUFFER_POINTS)
     risk_points = entry - stop if side == "LONG" else stop - entry
     if risk_points <= 0:
         return None
-    target = entry + reward_risk * risk_points if side == "LONG" else entry - reward_risk * risk_points
+    target = (entry + PDHL_REWARD_RISK * risk_points if side == "LONG"
+              else entry - PDHL_REWARD_RISK * risk_points)
     signal_time = pd_timestamp(signal["datetime"])
     entry_time = pd_timestamp(next_candle["datetime"])
     trade_day = entry_time.date()
