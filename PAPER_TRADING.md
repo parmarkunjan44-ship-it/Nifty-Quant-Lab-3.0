@@ -15,8 +15,9 @@ broker order behavior.
 - First-order estimated option loss per lot is
   `abs(Delta) * NIFTY spot SL distance * lot_size`.
 - Multiple lots are allowed; quantity is the maximum whole-lot count that fits both estimated risk and premium affordability.
-- Spot SL uses the signal candle low/high plus/minus the existing configured
-  buffer. The target defaults to fixed 5R.
+- Fixed spot SL is signal candle low minus 10 points for LONG, or signal candle
+  high plus 10 points for SHORT. There is no 50-point cap.
+- Target is fixed at 5R. No partial booking or trailing stop is used.
 - Paper positions close only when NIFTY spot reaches the original SL or target.
   The option LTP is used to calculate simulated option P&L at that moment.
 - SQLite persistence records open/closed paper trades and enforces one trade
@@ -39,16 +40,22 @@ separately. This paper module does not place broker orders.
 
 ## Current integration boundary
 
-The module currently exposes pure selection/planning functions and a
-SQLite-backed paper trade book. It is not yet wired into the Streamlit page or
-the existing NIFTY WebSocket monitor. That integration requires a tested
-adapter that:
-1. reuses the existing completed-candle PDHL signal output without changing it;
-2. fetches current NIFTY option quotes and derives Delta for eligible contracts;
-3. subscribes to the chosen option and NIFTY spot;
-4. persists/reconciles open paper positions after app restart; and
-5. simulates option exits only when the NIFTY spot SL/target is reached.
+The Streamlit page now has an independent "PDHL Option Paper Trading — Kite"
+control, separate from Telegram. It starts a dedicated KiteTicker monitor that
+reuses the existing PDHL signal builder without changing its rules, selects a
+nearest-next-expiry CE/PE, and subscribes to the selected option plus NIFTY
+spot. The monitor stores paper trades in SQLite and restores an open trade's
+contract subscription after a process restart.
 
-No live-order API calls are present in this module. Do not enable live orders
-until paper-mode parity, restart recovery, quote freshness, duplicate prevention,
-and current broker/exchange algo compliance have been verified.
+Entry candidate quotes are fetched from Kite's full quote endpoint and must
+have a last-trade timestamp no older than 60 seconds. This is a quote-freshness
+guard, not a spread/liquidity ranking. The selected option's WebSocket quote
+must also be fresh (within 5 seconds) to record a simulated exit. If the spot
+exit level is crossed while the option quote is stale, the exit trigger is
+latched and the monitor waits for the next fresh option tick.
+
+The paper monitor has no broker order placement calls and does not require
+Telegram. It is an initial integration that still needs end-to-end validation
+against a live market feed, including Kite quote payload behavior, websocket
+reconnects, app-host persistence, and spot/option tick timing. Keep it in paper
+mode until those checks pass.
