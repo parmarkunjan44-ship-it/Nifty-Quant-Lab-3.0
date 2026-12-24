@@ -62,6 +62,7 @@ class NiftyPDHLPaperMonitor:
         self.error = ""
         self.last_message = "Paper mode only. No broker orders."
         self.last_tick_time = None
+        self.spot_tick_time = None
         self.last_price = None
         self.current = None
         self.today_candles = []
@@ -224,7 +225,8 @@ class NiftyPDHLPaperMonitor:
             return
         trigger = self.pending_exit
         closed = self.book.process_spot_tick(
-            self.open_trade_id, trigger["spot"], self.option_ltp, timestamp=ts
+            self.open_trade_id, trigger["spot"], self.option_ltp, timestamp=ts,
+            force_exit_reason=trigger["reason"] if trigger["reason"] == "EOD_1525" else None
         )
         if closed:
             self.last_message = (
@@ -269,6 +271,8 @@ class NiftyPDHLPaperMonitor:
                     reason = "SPOT_SL"
                 elif spot <= target:
                     reason = "SPOT_TARGET"
+            if reason is None and ts.time() >= datetime.strptime("15:25", "%H:%M").time():
+                reason = "EOD_1525"
             if reason:
                 self.pending_exit = {"reason": reason, "spot": float(spot), "trigger_time": ts.isoformat()}
         if self.pending_exit is not None:
@@ -317,6 +321,14 @@ class NiftyPDHLPaperMonitor:
             raw_ts = tick.get("exchange_timestamp") or tick.get("last_trade_time") or datetime.now(self.IST)
             ts = raw_ts.astimezone(self.IST) if raw_ts.tzinfo else datetime.fromtimestamp(raw_ts.timestamp(), self.IST)
             self._process_option_tick(tick, ts)
+            # If the first post-15:25 tick is the option tick, use the most
+            # recent NIFTY spot only when it is also fresh; otherwise wait.
+            if (self.open_trade_id is not None and self.pending_exit is None
+                    and ts.time() >= datetime.strptime("15:25", "%H:%M").time()
+                    and self.last_price is not None and self.spot_tick_time is not None
+                    and 0 <= (ts - self.spot_tick_time).total_seconds() <= 5):
+                self.pending_exit = {"reason": "EOD_1525", "spot": float(self.last_price), "trigger_time": ts.isoformat()}
+                self._close_pending_exit(ts)
             token = int(tick.get("instrument_token", -1))
             if token != self.instrument_token:
                 continue
@@ -326,6 +338,7 @@ class NiftyPDHLPaperMonitor:
             bucket = ts.replace(minute=(ts.minute // 5) * 5, second=0, microsecond=0)
             with self.lock:
                 self.last_tick_time, self.last_price = ts.isoformat(), price
+                self.spot_tick_time = ts
                 if self.current is None:
                     self.current = {"datetime": bucket, "open": price, "high": price, "low": price, "close": price, "volume": 0, "oi": 0}
                     self._process_spot_exit(price, ts)
