@@ -14,7 +14,7 @@ broker order behavior.
 - Risk budget defaults to 2% of entered capital.
 - First-order estimated option loss per lot is
   `abs(Delta) * NIFTY spot SL distance * lot_size`.
-- The number of lots is capped by both estimated risk and premium cost.
+- Multiple lots are allowed; quantity is the maximum whole-lot count that fits both estimated risk and premium affordability.
 - Spot SL uses the signal candle low/high plus/minus the existing configured
   buffer. The target defaults to fixed 5R.
 - Paper positions close only when NIFTY spot reaches the original SL or target.
