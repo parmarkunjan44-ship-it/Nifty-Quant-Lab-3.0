@@ -18,8 +18,12 @@ broker order behavior.
 - Fixed spot SL is signal candle low minus 10 points for LONG, or signal candle
   high plus 10 points for SHORT. There is no 50-point cap.
 - Target is fixed at 5R. No partial booking or trailing stop is used.
-- Paper positions close only when NIFTY spot reaches the original SL or target.
-  The option LTP is used to calculate simulated option P&L at that moment.
+- Paper positions close when NIFTY spot reaches the original SL or 5R target,
+  or at/after 15:25 IST on the same trading day, whichever occurs first.
+  For the 15:25 exit, the monitor latches the latest NIFTY spot and waits for a
+  fresh selected-option tick (no older than 5 seconds) before recording the
+  simulated exit price. If either quote is not fresh, it waits for fresh ticks;
+  it does not invent or reuse a stale option exit price.
 - SQLite persistence records open/closed paper trades and enforces one trade
   per calendar day.
 
@@ -55,9 +59,11 @@ exit level is crossed while the option quote is stale, the exit trigger is
 latched and the monitor waits for the next fresh option tick.
 
 The paper monitor has no broker order placement calls and does not require
-Telegram. No forced end-of-day exit has been configured; the position remains
-open until spot SL or 5R target triggers. Confirm the desired end-of-day policy
-before unattended use. It is an initial integration that still needs end-to-end
+Telegram. A forced same-day exit is configured at/after 15:25 IST.
+The exit is recorded only after a fresh option tick (within 5 seconds) and a
+fresh NIFTY spot tick are available; otherwise the pending EOD exit remains
+latched until fresh ticks arrive. This is paper-only behavior and is not a
+guarantee of an executable live-market fill. It is an initial integration that still needs end-to-end
 validation against a live market feed, including Kite quote payload behavior,
 websocket reconnects, app-host persistence, and spot/option tick timing. Keep it
 in paper mode until those checks pass.
