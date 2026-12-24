@@ -5,6 +5,7 @@ import requests, hashlib, hmac, time, json, sqlite3, threading, traceback, os, b
 from io import StringIO
 from datetime import datetime, timedelta, date
 from zoneinfo import ZoneInfo
+from kite_paper_adapter import NiftyPDHLPaperMonitor
 
 
 def _data_fingerprint(frame):
@@ -2327,6 +2328,81 @@ class NiftyLiveMonitor:
             return {"connected":self.connected,"status":self.status,"error":self.error,"last_price":self.last_price,"last_tick_time":self.last_tick_time,"last_message":self.last_message,"last_signal":dict(self.last_signal) if self.last_signal else None,"current_candle":dict(self.current) if self.current else None}
 
 
+def render_pdhl_paper_trading(api_key, access_token, live_params):
+    """Independent NIFTY PDHL paper mode; does not depend on Telegram."""
+    st.divider()
+    st.subheader("PDHL Option Paper Trading — Kite")
+    st.caption("Independent paper mode. Existing PDHL signals are reused unchanged. No broker orders are placed. Fixed rules: 2% risk, candle extreme ±10 NIFTY points, 5R target, one trade/day.")
+    if not api_key or not access_token:
+        st.info("Connect Kite in the Market Data Center before starting paper trading.")
+        return
+    capital = st.number_input("Available capital for paper sizing (₹)", min_value=0.0, value=0.0, step=1000.0, key="pdhl_paper_capital")
+    token_key = f"{api_key}:{access_token[-8:]}:pdhl-paper"
+    registry = st.session_state.setdefault("pdhl_paper_monitors", {})
+    monitor = registry.get(token_key)
+    c1, c2 = st.columns(2)
+    with c1:
+        if st.button("Start PDHL paper trading", type="primary", use_container_width=True, key="start_pdhl_paper"):
+            if capital <= 0:
+                st.error("Enter the actual available capital before starting.")
+            else:
+                try:
+                    with st.spinner("Loading NIFTY instruments and recent candles..."):
+                        instrument_token, _ = kite_find_nifty_token(api_key, access_token)
+                        hist = kite_fetch_historical(
+                            api_key, access_token, instrument_token,
+                            date.today()-timedelta(days=10), date.today(), "5minute"
+                        )
+                        if hist.empty:
+                            raise RuntimeError("Kite returned no recent NIFTY 5-minute candles.")
+                        option_master = kite_fetch_nfo_option_instruments(api_key, access_token)
+                        monitor = NiftyPDHLPaperMonitor(
+                            api_key=api_key, access_token=access_token,
+                            instrument_token=instrument_token, history=hist,
+                            params=dict(live_params), capital=capital,
+                            option_master=option_master, signal_builder=build_signals,
+                            kite_get=kite_get, kite_headers=kite_headers,
+                            ist_timezone=IST
+                        )
+                        registry[token_key] = monitor
+                    monitor.start()
+                    st.success("PDHL paper monitor started. Telegram is not required.")
+                except Exception as exc:
+                    st.error(f"Could not start paper trading: {type(exc).__name__}: {exc}")
+    with c2:
+        if st.button("Stop PDHL paper trading", use_container_width=True, key="stop_pdhl_paper"):
+            if monitor:
+                monitor.stop()
+                st.success("Paper feed stopped. Any open paper trade remains in the SQLite journal for recovery.")
+    @st.fragment(run_every="5s")
+    def paper_status_panel(key):
+        active = registry.get(key)
+        if not active:
+            st.info("Paper monitor is stopped. Start it when Kite credentials and market data are ready.")
+            return
+        snap = active.snapshot()
+        st.metric("Paper feed", snap["status"])
+        a, b, c = st.columns(3)
+        a.metric("NIFTY spot", f"{snap['last_price']:.2f}" if snap["last_price"] else "Waiting")
+        b.metric("Open paper trade", str(snap["open_trade_id"]) if snap["open_trade_id"] else "None")
+        c.metric("Option", snap["option_symbol"] or "—")
+        if snap["error"]:
+            st.error(snap["error"])
+        if snap["last_message"]:
+            st.info(snap["last_message"])
+        if snap["last_signal"]:
+            st.write("Latest paper position / event")
+            st.dataframe(pd.DataFrame([snap["last_signal"]]), use_container_width=True, hide_index=True)
+        trades = snap.get("trades", [])
+        if trades:
+            view = pd.DataFrame(trades)
+            cols = [x for x in ["trade_id","trade_date","status","option_entry","option_exit","spot_exit","exit_reason","pnl"] if x in view.columns]
+            st.write("Paper journal (latest 30)")
+            st.dataframe(view[cols], use_container_width=True, hide_index=True)
+        st.caption("Model Delta is inferred from option LTP using Black–Scholes when no trusted Delta is supplied. Paper P&L is gross; brokerage, taxes, spread and slippage are excluded. A stale option quote blocks simulated exit until a fresh quote arrives.")
+    paper_status_panel(token_key)
+
+
 def render_live_signal_center(api_key, access_token, live_params):
     st.header("Live Nifty signals + Telegram alerts")
     st.caption("Alert-only mode. Signals are evaluated on completed 5-minute candles; no orders are placed.")
@@ -3077,6 +3153,7 @@ if selected_market == "NIFTY 50" and selected_strategy == "NIFTY PDHL":
     if bt_start > bt_end: st.error("Start date must be on or before end date.")
     live_params={"entry_body":float(min_entry_body),"momentum_body":float(min_momentum_body),"breakout_confirm_candles":int(breakout_confirm_candles),"sl_buffer":float(sl_buffer),"stop_loss_mode":str(stop_loss_mode),"rr":float(rr),"gap":float(gap_threshold),"cutoff":str(cutoff)}
     render_live_signal_center(api_key_live, st.session_state.get("kite_access_token"), live_params)
+    render_pdhl_paper_trading(api_key_live, st.session_state.get("kite_access_token"), live_params)
     source=st.radio("Data source",["Use downloaded Kite candles","Upload Nifty spot CSV"],horizontal=True)
     data=None
     if source=="Use downloaded Kite candles":
