@@ -18,5 +18,7 @@ jobs:
           python-version: "3.12"
       - name: Install test dependency
         run: python -m pip install --upgrade pip
+      - name: Compile application and paper modules
+        run: python -m py_compile app.py paper_trading.py kite_paper_adapter.py
       - name: Run paper trading unit tests
         run: python -m unittest discover -s tests -v
