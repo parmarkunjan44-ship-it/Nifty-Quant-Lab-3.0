@@ -29,7 +29,22 @@ class NiftyPDHLPaperMonitor:
         self.KiteTicker = KiteTicker
         self.api_key, self.access_token = api_key, access_token
         self.instrument_token = int(instrument_token)
-        self.history = history.copy()
+        prepared = history.copy()
+        prepared["datetime"] = pd.to_datetime(prepared["datetime"], errors="coerce")
+        prepared = prepared.dropna(subset=["datetime"]).copy()
+        today = datetime.now(ist_timezone).date()
+        now_ist = datetime.now(ist_timezone)
+        current_bucket = now_ist.replace(minute=(now_ist.minute // 5) * 5, second=0, microsecond=0)
+        def as_ist(value):
+            stamp = pd.Timestamp(value)
+            return stamp.tz_localize(ist_timezone) if stamp.tzinfo is None else stamp.tz_convert(ist_timezone)
+        today_rows = prepared[prepared["datetime"].apply(lambda x: as_ist(x).date() == today)].copy()
+        today_rows = today_rows[today_rows["datetime"].apply(lambda x: as_ist(x).to_pydatetime() < current_bucket)].copy()
+        self.history = prepared[prepared["datetime"].apply(lambda x: as_ist(x).date() < today)].copy()
+        self.today_candles = []
+        for record in today_rows.to_dict("records"):
+            record["datetime"] = as_ist(record["datetime"]).to_pydatetime()
+            self.today_candles.append(record)
         self.params = dict(params)
         self.capital = float(capital)
         if self.capital <= 0:
@@ -60,6 +75,20 @@ class NiftyPDHLPaperMonitor:
         self.option_ltp = None
         self.option_tick_time = None
         self._restore_open_trade()
+        # If today's signal already appeared in historical completed candles,
+        # mark it missed rather than entering late when the monitor starts.
+        if self.today_candles and not self.history.empty:
+            replay_df = pd.concat([self.history, pd.DataFrame(self.today_candles)], ignore_index=True, sort=False)
+            replay = self.signal_builder(
+                replay_df, gap_threshold=self.params["gap"], cutoff=self.params["cutoff"],
+                min_entry_body=self.params["entry_body"], min_momentum_body=self.params["momentum_body"],
+                breakout_confirm_candles=self.params.get("breakout_confirm_candles", 1)
+            )
+            hits = replay[(replay["trade_date"] == today) & (replay["signal"].astype(str).str.len() > 0)]
+            if not hits.empty:
+                hit = hits.iloc[0]
+                self.last_signal_key = f"{today}|{hit.datetime}|{hit.signal}|{hit.setup}"
+                self.last_message = "Today's PDHL signal already occurred before paper monitor start; late entry suppressed."
 
     def _restore_open_trade(self):
         rows = self.book.get_open_trades()
