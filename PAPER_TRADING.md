@@ -55,7 +55,9 @@ exit level is crossed while the option quote is stale, the exit trigger is
 latched and the monitor waits for the next fresh option tick.
 
 The paper monitor has no broker order placement calls and does not require
-Telegram. It is an initial integration that still needs end-to-end validation
-against a live market feed, including Kite quote payload behavior, websocket
-reconnects, app-host persistence, and spot/option tick timing. Keep it in paper
-mode until those checks pass.
+Telegram. No forced end-of-day exit has been configured; the position remains
+open until spot SL or 5R target triggers. Confirm the desired end-of-day policy
+before unattended use. It is an initial integration that still needs end-to-end
+validation against a live market feed, including Kite quote payload behavior,
+websocket reconnects, app-host persistence, and spot/option tick timing. Keep it
+in paper mode until those checks pass.
