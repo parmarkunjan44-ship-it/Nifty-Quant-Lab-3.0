@@ -321,9 +321,10 @@ class PaperTradeBook:
 
     def process_spot_tick(
         self, trade_id: int, spot_price: float, option_ltp: float,
-        timestamp: Optional[datetime] = None
+        timestamp: Optional[datetime] = None,
+        force_exit_reason: Optional[str] = None
     ) -> Optional[dict]:
-        """Close paper position when NIFTY spot reaches original SL or 5R target."""
+        """Close on spot SL/target, or a caller-authorized forced paper exit."""
         if spot_price <= 0 or option_ltp <= 0:
             raise ValueError("spot_price and option_ltp must be positive")
         ts = timestamp or datetime.now().astimezone()
@@ -337,13 +338,13 @@ class PaperTradeBook:
             plan = json.loads(row["plan_json"])
             side = plan["direction"]
             stop, target = float(plan["spot_stop"]), float(plan["spot_target"])
-            reason = None
-            if side == "LONG":
+            reason = force_exit_reason
+            if reason is None and side == "LONG":
                 if spot_price <= stop:
                     reason = "SPOT_SL"
                 elif spot_price >= target:
                     reason = "SPOT_TARGET"
-            else:
+            elif reason is None:
                 if spot_price >= stop:
                     reason = "SPOT_SL"
                 elif spot_price <= target:
