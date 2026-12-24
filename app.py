@@ -2362,7 +2362,7 @@ def render_pdhl_paper_trading(api_key, access_token, live_params):
                             params=dict(live_params), capital=capital,
                             option_master=option_master, signal_builder=build_signals,
                             kite_get=kite_get, kite_headers=kite_headers,
-                            ist_timezone=IST
+                            ist_timezone=IST, prepare_spot_fn=prepare_spot
                         )
                         registry[token_key] = monitor
                     monitor.start()
