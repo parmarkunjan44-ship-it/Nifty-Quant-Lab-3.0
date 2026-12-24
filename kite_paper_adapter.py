@@ -126,7 +126,7 @@ class NiftyPDHLPaperMonitor:
         for start in range(0, len(symbols), 200):
             batch = symbols[start:start + 200]
             payload = self.kite_get(
-                self.api_key, self.access_token, "/quote/ltp",
+                self.api_key, self.access_token, "/quote",
                 params=[("i", item) for item in batch], timeout=20
             )
             if isinstance(payload, dict):
@@ -135,7 +135,14 @@ class NiftyPDHLPaperMonitor:
             key = "NFO:" + str(row["tradingsymbol"])
             quote = quotes.get(key, {})
             ltp = quote.get("last_price")
-            if ltp is None or float(ltp) <= 0:
+            last_trade = quote.get("last_trade_time")
+            if ltp is None or float(ltp) <= 0 or last_trade is None:
+                continue
+            trade_stamp = pd.Timestamp(last_trade)
+            trade_stamp = trade_stamp.tz_localize(self.IST) if trade_stamp.tzinfo is None else trade_stamp.tz_convert(self.IST)
+            quote_age = (now.astimezone(self.IST) - trade_stamp.to_pydatetime()).total_seconds()
+            # Freshness guard only; no spread or liquidity ranking is applied.
+            if quote_age < 0 or quote_age > 60:
                 continue
             candidates.append(OptionCandidate(
                 tradingsymbol=str(row["tradingsymbol"]),
