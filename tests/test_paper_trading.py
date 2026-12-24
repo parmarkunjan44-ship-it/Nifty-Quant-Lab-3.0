@@ -70,7 +70,7 @@ class PaperTradingTests(unittest.TestCase):
             "open": 25000,
         }
         candidate = self.candidate("NIFTY_CALL", date(2026, 12, 31), delta=0.25)
-        plan = build_trade_plan(signal, next_candle, [candidate], capital=50000, sl_buffer=10, now=self.now)
+        plan = build_trade_plan(signal, next_candle, [candidate], capital=50000, now=self.now)
         self.assertIsNotNone(plan)
         self.assertEqual(plan.spot_stop, 24970)
         self.assertEqual(plan.spot_target, 25150)  # 5R x 30 points
@@ -82,6 +82,38 @@ class PaperTradingTests(unittest.TestCase):
             closed = book.process_spot_tick(trade_id, 25150, 130, self.now)
             self.assertEqual(closed["exit_reason"], "SPOT_TARGET")
             self.assertEqual(closed["gross_pnl"], 2250.0)
+
+
+    def test_multiple_lots_allowed_when_risk_budget_supports_them(self):
+        signal = {
+            "datetime": datetime(2026, 12, 24, 10, 0, tzinfo=timezone.utc),
+            "signal": "LONG", "setup": "PDH momentum",
+            "low": 24980, "high": 25020,
+        }
+        next_candle = {
+            "datetime": datetime(2026, 12, 24, 10, 5, tzinfo=timezone.utc),
+            "open": 25000,
+        }
+        candidate = self.candidate("MULTI_LOT", date(2026, 12, 31), delta=0.25, ltp=100)
+        plan = build_trade_plan(signal, next_candle, [candidate], capital=100000, now=self.now)
+        self.assertEqual(plan.selection.lots, 3)
+        self.assertEqual(plan.spot_stop, 24970)
+        self.assertEqual(plan.spot_target, 25150)
+
+    def test_short_stop_is_signal_high_plus_fixed_ten_points(self):
+        signal = {
+            "datetime": datetime(2026, 12, 24, 10, 0, tzinfo=timezone.utc),
+            "signal": "SHORT", "setup": "PDL trap",
+            "low": 24980, "high": 25020,
+        }
+        next_candle = {
+            "datetime": datetime(2026, 12, 24, 10, 5, tzinfo=timezone.utc),
+            "open": 25000,
+        }
+        candidate = self.candidate("NIFTY_PUT", date(2026, 12, 31), "PE", 0.25)
+        plan = build_trade_plan(signal, next_candle, [candidate], capital=50000, now=self.now)
+        self.assertEqual(plan.spot_stop, 25030)
+        self.assertEqual(plan.spot_target, 24850)
 
     def test_one_trade_per_day_is_enforced(self):
         signal = {
