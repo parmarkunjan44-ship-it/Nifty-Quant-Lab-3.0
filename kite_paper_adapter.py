@@ -24,12 +24,12 @@ class NiftyPDHLPaperMonitor:
 
     def __init__(self, *, api_key, access_token, instrument_token, history, params,
                  capital, option_master, signal_builder, kite_get, kite_headers,
-                 ist_timezone, db_path=None):
+                 ist_timezone, prepare_spot_fn, db_path=None):
         from kiteconnect import KiteTicker
         self.KiteTicker = KiteTicker
         self.api_key, self.access_token = api_key, access_token
         self.instrument_token = int(instrument_token)
-        prepared = history.copy()
+        prepared = prepare_spot_fn(history).copy()
         prepared["datetime"] = pd.to_datetime(prepared["datetime"], errors="coerce")
         prepared = prepared.dropna(subset=["datetime"]).copy()
         today = datetime.now(ist_timezone).date()
@@ -74,6 +74,7 @@ class NiftyPDHLPaperMonitor:
         self.option_symbol = None
         self.option_ltp = None
         self.option_tick_time = None
+        self.pending_exit = None
         self._restore_open_trade()
         # If today's signal already appeared in historical completed candles,
         # mark it missed rather than entering late when the monitor starts.
@@ -206,23 +207,17 @@ class NiftyPDHLPaperMonitor:
             f"spot target {plan.spot_target:.2f} (fixed 5R)."
         )
 
-    def _process_option_tick(self, tick, ts):
-        if int(tick.get("instrument_token", -1)) != self.option_token:
+    def _close_pending_exit(self, ts):
+        if self.open_trade_id is None or self.pending_exit is None:
             return
-        price = float(tick.get("last_price", 0) or 0)
-        if price > 0:
-            self.option_ltp = price
-            self.option_tick_time = ts
-
-    def _process_spot_exit(self, spot, ts):
-        if self.open_trade_id is None or self.option_ltp is None or self.option_tick_time is None:
+        if self.option_ltp is None or self.option_tick_time is None:
             return
         age = (ts - self.option_tick_time).total_seconds()
         if age < 0 or age > 5:
-            self.last_message = "Spot exit level touched, but option quote is stale; waiting for a fresh option tick."
             return
+        trigger = self.pending_exit
         closed = self.book.process_spot_tick(
-            self.open_trade_id, spot, self.option_ltp, timestamp=ts
+            self.open_trade_id, trigger["spot"], self.option_ltp, timestamp=ts
         )
         if closed:
             self.last_message = (
@@ -234,7 +229,45 @@ class NiftyPDHLPaperMonitor:
             self.option_symbol = None
             self.option_ltp = None
             self.option_tick_time = None
+            self.pending_exit = None
             self.last_signal = {**(self.last_signal or {}), "status": "CLOSED", **closed}
+
+    def _process_option_tick(self, tick, ts):
+        if int(tick.get("instrument_token", -1)) != self.option_token:
+            return
+        price = float(tick.get("last_price", 0) or 0)
+        if price > 0:
+            self.option_ltp = price
+            self.option_tick_time = ts
+            self._close_pending_exit(ts)
+
+    def _process_spot_exit(self, spot, ts):
+        if self.open_trade_id is None:
+            return
+        if self.pending_exit is None:
+            rows = self.book.get_open_trades()
+            if not rows:
+                return
+            plan = json.loads(rows[0]["plan_json"])
+            side = plan["direction"]
+            stop, target = float(plan["spot_stop"]), float(plan["spot_target"])
+            reason = None
+            if side == "LONG":
+                if spot <= stop:
+                    reason = "SPOT_SL"
+                elif spot >= target:
+                    reason = "SPOT_TARGET"
+            else:
+                if spot >= stop:
+                    reason = "SPOT_SL"
+                elif spot <= target:
+                    reason = "SPOT_TARGET"
+            if reason:
+                self.pending_exit = {"reason": reason, "spot": float(spot), "trigger_time": ts.isoformat()}
+        if self.pending_exit is not None:
+            self._close_pending_exit(ts)
+            if self.open_trade_id is not None:
+                self.last_message = "Spot exit triggered; waiting for a fresh option tick to record the paper exit price."
 
     def _evaluate_closed_candle(self, candle):
         day = candle["datetime"].date()
