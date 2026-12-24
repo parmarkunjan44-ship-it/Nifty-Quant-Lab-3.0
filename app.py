@@ -2343,7 +2343,9 @@ def render_pdhl_paper_trading(api_key, access_token, live_params):
     c1, c2 = st.columns(2)
     with c1:
         if st.button("Start PDHL paper trading", type="primary", use_container_width=True, key="start_pdhl_paper"):
-            if capital <= 0:
+            if monitor is not None and monitor.thread_started and monitor.status != "Stopped":
+                st.warning("PDHL paper monitor is already running. Stop it before starting a new instance.")
+            elif capital <= 0:
                 st.error("Enter the actual available capital before starting.")
             else:
                 try:
