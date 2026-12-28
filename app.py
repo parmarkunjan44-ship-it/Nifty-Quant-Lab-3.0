@@ -1039,18 +1039,22 @@ def build_signals(df, gap_threshold=50.0, cutoff="11:00", min_entry_body=20.0, m
     in run_backtest. PDH/PDL default to prior-session bodies; wick levels are optional.
     """
     x = prepare_spot(df)
-    # ATR uses only previously completed candles from the current session.
-    # Session grouping prevents overnight gaps from contaminating intraday ATR.
+    # ATR uses the previous N completed 5-minute candles across sessions.
+    # Shift by one candle so the current signal candle never contributes to its
+    # own threshold. True Range uses the immediately preceding close, including
+    # the prior session close, so opening gaps are represented consistently.
     if body_threshold_mode == "ATR Normalized":
-        previous_close = x.groupby("trade_date")["close"].shift(1)
+        if int(atr_period) < 1:
+            raise ValueError("ATR lookback must be at least one completed candle.")
+        previous_close = x["close"].shift(1)
         true_range = pd.concat([
             x["high"] - x["low"],
             (x["high"] - previous_close).abs(),
             (x["low"] - previous_close).abs(),
         ], axis=1).max(axis=1)
-        x["atr_reference"] = true_range.groupby(x["trade_date"]).transform(
-            lambda values: values.rolling(window=int(atr_period), min_periods=1).mean().shift(1)
-        )
+        x["atr_reference"] = true_range.rolling(
+            window=int(atr_period), min_periods=int(atr_period)
+        ).mean().shift(1)
         x["entry_body_threshold"] = x["atr_reference"] * float(atr_entry_multiplier)
         x["momentum_body_threshold"] = x["atr_reference"] * float(atr_momentum_multiplier)
     elif body_threshold_mode == "Fixed Points":
@@ -3079,7 +3083,7 @@ if selected_market == "NIFTY 50" and selected_strategy == "NIFTY PDHL":
         with c1: max_trades=st.number_input("Maximum trades per day",1,10,int(st.session_state.get("pdhl_max_trades",1)),1,key="pdhl_max_trades")
         with c2: rr=st.number_input("Reward-to-risk (R)",0.5,10.0,float(st.session_state.get("rr",2.0)),0.25,key="rr")
         with c3: entry_mode=st.selectbox("Entry execution",["Next candle open","Signal candle close"],index=0,key="pdhl_entry_mode")
-        body_threshold_mode=st.selectbox("Candle body filter mode",["Fixed Points","ATR Normalized"],index=0,key="pdhl_body_threshold_mode",help="Fixed Points preserves the current 20/50 point settings. ATR Normalized scales both filters using previous completed 5-minute candles and resets each session.")
+        body_threshold_mode=st.selectbox("Candle body filter mode",["Fixed Points","ATR Normalized"],index=0,key="pdhl_body_threshold_mode",help="Fixed Points preserves the current 20/50 point settings. ATR Normalized uses the previous completed 5-minute candles across sessions, including the prior session close; the current candle is excluded.")
         min_entry_body=st.number_input("Minimum entry candle body (points)",0.0,300.0,float(st.session_state.get("min_entry_body",20.0)),1.0,key="min_entry_body",disabled=body_threshold_mode=="ATR Normalized")
         min_momentum_body=st.number_input("Momentum candle body threshold (points)",0.0,500.0,float(st.session_state.get("min_momentum_body",50.0)),1.0,key="min_momentum_body",disabled=body_threshold_mode=="ATR Normalized")
         atr_period=14
@@ -3087,7 +3091,7 @@ if selected_market == "NIFTY 50" and selected_strategy == "NIFTY PDHL":
         atr_momentum_multiplier=3.75
         if body_threshold_mode=="ATR Normalized":
             at1,at2,at3=st.columns(3)
-            with at1: atr_period=st.number_input("ATR lookback (completed candles)",2,50,14,1,key="pdhl_atr_period",help="Only prior completed candles in the current session are used; the current candle is excluded.")
+            with at1: atr_period=st.number_input("ATR lookback (completed candles)",2,50,14,1,key="pdhl_atr_period",help="Uses the previous completed 5-minute candles across sessions; the current candle is excluded. The opening candle can qualify when sufficient prior history exists.")
             with at2: atr_entry_multiplier=st.number_input("Minimum entry body (ATR)",0.1,5.0,1.25,0.05,key="pdhl_atr_entry_multiplier",help="Effective entry body threshold = prior-candle ATR × this multiplier.")
             with at3: atr_momentum_multiplier=st.number_input("Momentum body (ATR)",0.1,8.0,3.75,0.05,key="pdhl_atr_momentum_multiplier",help="Effective momentum body threshold = prior-candle ATR × this multiplier.")
         breakout_confirm_candles=st.number_input("Breakout confirmation candles",1,5,int(st.session_state.get("breakout_confirm_candles_v2",1)),1,key="breakout_confirm_candles_v2")
