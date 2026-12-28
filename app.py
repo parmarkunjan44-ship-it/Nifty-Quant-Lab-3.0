@@ -1031,7 +1031,7 @@ def _entry_wick_pass(row, side):
     return False
 
 
-def build_signals(df, gap_threshold=50.0, cutoff="11:00", min_entry_body=20.0, min_momentum_body=50.0, progress_callback=None, breakout_confirm_candles=1, level_mode="Previous session body high/low"):
+def build_signals(df, gap_threshold=50.0, cutoff="11:00", min_entry_body=20.0, min_momentum_body=50.0, progress_callback=None, breakout_confirm_candles=1, level_mode="Previous session body high/low", body_threshold_mode="Fixed Points", atr_period=14, atr_entry_multiplier=1.25, atr_momentum_multiplier=3.75):
 
     """Build one earliest valid PDHL signal per session using confirmed rules.
 
@@ -1039,6 +1039,26 @@ def build_signals(df, gap_threshold=50.0, cutoff="11:00", min_entry_body=20.0, m
     in run_backtest. PDH/PDL default to prior-session bodies; wick levels are optional.
     """
     x = prepare_spot(df)
+    # ATR uses only previously completed candles from the current session.
+    # Session grouping prevents overnight gaps from contaminating intraday ATR.
+    if body_threshold_mode == "ATR Normalized":
+        previous_close = x.groupby("trade_date")["close"].shift(1)
+        true_range = pd.concat([
+            x["high"] - x["low"],
+            (x["high"] - previous_close).abs(),
+            (x["low"] - previous_close).abs(),
+        ], axis=1).max(axis=1)
+        x["atr_reference"] = true_range.groupby(x["trade_date"]).transform(
+            lambda values: values.rolling(window=int(atr_period), min_periods=1).mean().shift(1)
+        )
+        x["entry_body_threshold"] = x["atr_reference"] * float(atr_entry_multiplier)
+        x["momentum_body_threshold"] = x["atr_reference"] * float(atr_momentum_multiplier)
+    elif body_threshold_mode == "Fixed Points":
+        x["atr_reference"] = np.nan
+        x["entry_body_threshold"] = float(min_entry_body)
+        x["momentum_body_threshold"] = float(min_momentum_body)
+    else:
+        raise ValueError(f"Unknown candle body threshold mode: {body_threshold_mode}")
     x["body_high"] = x[["open", "close"]].max(axis=1)
     x["body_low"] = x[["open", "close"]].min(axis=1)
     if str(level_mode).lower().startswith("previous session wick"):
@@ -1092,17 +1112,19 @@ def build_signals(df, gap_threshold=50.0, cutoff="11:00", min_entry_body=20.0, m
             for pos in range(1, len(ids)):
                 i = ids[pos]
                 r = x.loc[i]
+                entry_threshold = float(r.entry_body_threshold) if pd.notna(r.entry_body_threshold) else np.nan
+                momentum_threshold = float(r.momentum_body_threshold) if pd.notna(r.momentum_body_threshold) else np.nan
                 tm = r.datetime.strftime("%H:%M")
                 if tm >= cutoff:
                     break
                 if gap_mode == "gap_up" and float(r.close) < opening_body_low:
                     body, _, _ = candle_parts(r)
-                    if body >= float(min_entry_body) and _entry_wick_pass(r, "SHORT"):
+                    if body >= entry_threshold and _entry_wick_pass(r, "SHORT"):
                         selected = (i, "SHORT", "Gap-up reversal", "Close below first 5-minute candle body low; minimum body and directional wick filters passed", "signal")
                         break
                 if gap_mode == "gap_down" and float(r.close) > opening_body_high:
                     body, _, _ = candle_parts(r)
-                    if body >= float(min_entry_body) and _entry_wick_pass(r, "LONG"):
+                    if body >= entry_threshold and _entry_wick_pass(r, "LONG"):
                         selected = (i, "LONG", "Gap-down reversal", "Close above first 5-minute candle body high; minimum body and directional wick filters passed", "signal")
                         break
         else:
@@ -1112,6 +1134,8 @@ def build_signals(df, gap_threshold=50.0, cutoff="11:00", min_entry_body=20.0, m
             confirmations = 0
             for pos, i in enumerate(ids):
                 r = x.loc[i]
+                entry_threshold = float(r.entry_body_threshold) if pd.notna(r.entry_body_threshold) else np.nan
+                momentum_threshold = float(r.momentum_body_threshold) if pd.notna(r.momentum_body_threshold) else np.nan
                 close = float(r.close)
 
                 if anchor_side is None:
@@ -1124,7 +1148,7 @@ def build_signals(df, gap_threshold=50.0, cutoff="11:00", min_entry_body=20.0, m
                     directional = ((side == "LONG" and close > float(r.open)) or
                                    (side == "SHORT" and close < float(r.open)))
                     # Independent immediate momentum setup on the first breakout candle.
-                    if (body >= float(min_momentum_body) and body >= float(min_entry_body)
+                    if (body >= momentum_threshold and body >= entry_threshold
                             and directional and _entry_wick_pass(r, side)):
                         selected = (i, side,
                                     "PDH momentum" if side == "LONG" else "PDL momentum",
@@ -1153,7 +1177,7 @@ def build_signals(df, gap_threshold=50.0, cutoff="11:00", min_entry_body=20.0, m
                         continue
 
                 body, _, _ = candle_parts(r)
-                if body < float(min_entry_body) or not _entry_wick_pass(r, side):
+                if body < entry_threshold or not _entry_wick_pass(r, side):
                     continue
 
                 # First qualifying candle is classified as continuation or trap.
@@ -1191,10 +1215,10 @@ def build_signals(df, gap_threshold=50.0, cutoff="11:00", min_entry_body=20.0, m
                     i, pi = ids[pos], ids[pos-1]
                     r, pr = x.loc[i], x.loc[pi]
                     body, _, _ = candle_parts(r)
-                    if pr.close > pdh and r.close < pdh and body >= float(min_entry_body) and _entry_wick_pass(r, "SHORT"):
+                    if pr.close > pdh and r.close < pdh and body >= entry_threshold and _entry_wick_pass(r, "SHORT"):
                         selected = (i, "SHORT", "PDH trap", "Previous candle closed above PDH; current candle closed below PDH; minimum body and directional wick filters passed", "signal")
                         break
-                    if pr.close < pdl and r.close > pdl and body >= float(min_entry_body) and _entry_wick_pass(r, "LONG"):
+                    if pr.close < pdl and r.close > pdl and body >= entry_threshold and _entry_wick_pass(r, "LONG"):
                         selected = (i, "LONG", "PDL trap", "Previous candle closed below PDL; current candle closed above PDL; minimum body and directional wick filters passed", "signal")
                         break
 
@@ -1204,10 +1228,10 @@ def build_signals(df, gap_threshold=50.0, cutoff="11:00", min_entry_body=20.0, m
                     i, pi = ids[pos], ids[pos-1]
                     r, pr = x.loc[i], x.loc[pi]
                     body, _, _ = candle_parts(r)
-                    if pr.close > pdh and r.low <= pdh and r.close > pdh and body >= float(min_entry_body) and _entry_wick_pass(r, "LONG"):
+                    if pr.close > pdh and r.low <= pdh and r.close > pdh and body >= entry_threshold and _entry_wick_pass(r, "LONG"):
                         selected = (i, "LONG", "Small-gap PDH support", "Retest touched PDH and closed above; minimum body and directional wick filters passed", "signal")
                         break
-                    if pr.close < pdl and r.high >= pdl and r.close < pdl and body >= float(min_entry_body) and _entry_wick_pass(r, "SHORT"):
+                    if pr.close < pdl and r.high >= pdl and r.close < pdl and body >= entry_threshold and _entry_wick_pass(r, "SHORT"):
                         selected = (i, "SHORT", "Small-gap PDL resistance", "Retest touched PDL and closed below; minimum body and directional wick filters passed", "signal")
                         break
         if selected:
@@ -1218,7 +1242,7 @@ def build_signals(df, gap_threshold=50.0, cutoff="11:00", min_entry_body=20.0, m
             selected_row = x.loc[i]
             selected_body, _, _ = candle_parts(selected_row)
             # Final safety gate: no setup may bypass candle color, wick, or body filters.
-            if (selected_body < float(min_entry_body)
+            if (selected_body < entry_threshold
                     or not _entry_wick_pass(selected_row, side)):
                 continue
             x.at[i, "signal"] = side
@@ -1230,7 +1254,7 @@ def build_signals(df, gap_threshold=50.0, cutoff="11:00", min_entry_body=20.0, m
     return x
 
 
-def run_backtest(df, max_trades_day=1, entry_mode="Next candle open", sl_buffer=10.0, rr=2.0, min_entry_body=20.0, gap_threshold=50.0, cutoff="11:00", progress_callback=None, min_momentum_body=50.0, breakout_confirm_candles=1, profit_booking_mode="Fixed target", stop_loss_mode="Candle low/high", prebuilt_signals=None, min_sl_points=15.0, max_sl_points=55.0, adaptive_sl_threshold=55.0, adaptive_sl_range_fraction=0.50, level_mode="Previous session body high/low"):
+def run_backtest(df, max_trades_day=1, entry_mode="Next candle open", sl_buffer=10.0, rr=2.0, min_entry_body=20.0, gap_threshold=50.0, cutoff="11:00", progress_callback=None, min_momentum_body=50.0, breakout_confirm_candles=1, profit_booking_mode="Fixed target", stop_loss_mode="Candle low/high", prebuilt_signals=None, min_sl_points=15.0, max_sl_points=55.0, adaptive_sl_threshold=55.0, adaptive_sl_range_fraction=0.50, level_mode="Previous session body high/low", body_threshold_mode="Fixed Points", atr_period=14, atr_entry_multiplier=1.25, atr_momentum_multiplier=3.75):
 
     """Execute confirmed signals at the next 5-minute candle open; one/day default.
 
@@ -1241,7 +1265,7 @@ def run_backtest(df, max_trades_day=1, entry_mode="Next candle open", sl_buffer=
     sig = prebuilt_signals.copy() if prebuilt_signals is not None else build_signals(
         df, min_entry_body=min_entry_body, min_momentum_body=min_momentum_body,
         gap_threshold=gap_threshold, cutoff=cutoff, progress_callback=progress_callback,
-        breakout_confirm_candles=breakout_confirm_candles, level_mode=level_mode)
+        breakout_confirm_candles=breakout_confirm_candles, level_mode=level_mode, body_threshold_mode=body_threshold_mode, atr_period=atr_period, atr_entry_multiplier=atr_entry_multiplier, atr_momentum_multiplier=atr_momentum_multiplier)
     if sig.empty:
         if progress_callback: progress_callback(1.0, "Backtest complete — no qualifying trades")
         return pd.DataFrame(), pd.DataFrame(), sig
@@ -3045,7 +3069,7 @@ if selected_market == "NIFTY 50" and selected_strategy == "NIFTY PDHL":
     api_key_live, _ = kite_credentials()
 
     st.header("PDHL Strategy Settings")
-    st.caption("All key backtest variables are editable. Defaults preserve the existing PDHL setup: body-based PDH/PDL, one trade per day, 50-point momentum, 10-point SL buffer and 2R target.")
+    st.caption("All key backtest variables are editable. Defaults preserve the existing PDHL setup: body-based PDH/PDL, one trade per day, 20/50-point body filters, 10-point SL buffer and 2R target. ATR mode is optional and currently applies to the manual backtest; optimizer and live alerts retain Fixed Points until separately validated.")
     with st.expander("Backtest date range", expanded=True):
         d1,d2=st.columns(2)
         with d1: bt_start=st.date_input("Start date", value=date(2025,1,1), key="pdhl_bt_start")
@@ -3055,8 +3079,17 @@ if selected_market == "NIFTY 50" and selected_strategy == "NIFTY PDHL":
         with c1: max_trades=st.number_input("Maximum trades per day",1,10,int(st.session_state.get("pdhl_max_trades",1)),1,key="pdhl_max_trades")
         with c2: rr=st.number_input("Reward-to-risk (R)",0.5,10.0,float(st.session_state.get("rr",2.0)),0.25,key="rr")
         with c3: entry_mode=st.selectbox("Entry execution",["Next candle open","Signal candle close"],index=0,key="pdhl_entry_mode")
-        min_entry_body=st.number_input("Minimum entry candle body (points)",0.0,300.0,float(st.session_state.get("min_entry_body",20.0)),1.0,key="min_entry_body")
-        min_momentum_body=st.number_input("Momentum candle body threshold (points)",0.0,500.0,float(st.session_state.get("min_momentum_body",50.0)),1.0,key="min_momentum_body")
+        body_threshold_mode=st.selectbox("Candle body filter mode",["Fixed Points","ATR Normalized"],index=0,key="pdhl_body_threshold_mode",help="Fixed Points preserves the current 20/50 point settings. ATR Normalized scales both filters using previous completed 5-minute candles and resets each session.")
+        min_entry_body=st.number_input("Minimum entry candle body (points)",0.0,300.0,float(st.session_state.get("min_entry_body",20.0)),1.0,key="min_entry_body",disabled=body_threshold_mode=="ATR Normalized")
+        min_momentum_body=st.number_input("Momentum candle body threshold (points)",0.0,500.0,float(st.session_state.get("min_momentum_body",50.0)),1.0,key="min_momentum_body",disabled=body_threshold_mode=="ATR Normalized")
+        atr_period=14
+        atr_entry_multiplier=1.25
+        atr_momentum_multiplier=3.75
+        if body_threshold_mode=="ATR Normalized":
+            at1,at2,at3=st.columns(3)
+            with at1: atr_period=st.number_input("ATR lookback (completed candles)",2,50,14,1,key="pdhl_atr_period",help="Only prior completed candles in the current session are used; the current candle is excluded.")
+            with at2: atr_entry_multiplier=st.number_input("Minimum entry body (ATR)",0.1,5.0,1.25,0.05,key="pdhl_atr_entry_multiplier",help="Effective entry body threshold = prior-candle ATR × this multiplier.")
+            with at3: atr_momentum_multiplier=st.number_input("Momentum body (ATR)",0.1,8.0,3.75,0.05,key="pdhl_atr_momentum_multiplier",help="Effective momentum body threshold = prior-candle ATR × this multiplier.")
         breakout_confirm_candles=st.number_input("Breakout confirmation candles",1,5,int(st.session_state.get("breakout_confirm_candles_v2",1)),1,key="breakout_confirm_candles_v2")
         level_mode=st.selectbox("PDH / PDL calculation",["Previous session body high/low","Previous session wick high/low"],index=0,key="pdhl_level_mode",help="Body mode preserves the existing baseline. Wick mode uses the prior session's actual high and low.")
     with st.expander("Stop-loss and profit management", expanded=True):
@@ -3190,7 +3223,7 @@ if selected_market == "NIFTY 50" and selected_strategy == "NIFTY PDHL":
                     pct=int(max(0,min(100,round(fraction*100))))
                     bt_progress.progress(pct, text=f"Backtest progress: {pct}%")
                     bt_status.caption(message)
-                trades,equity,signals=run_backtest(data,int(max_trades),str(entry_mode),float(sl_buffer),float(rr),float(min_entry_body),float(gap_threshold),str(cutoff),progress_callback=backtest_progress,min_momentum_body=float(min_momentum_body),breakout_confirm_candles=int(breakout_confirm_candles),profit_booking_mode=str(profit_booking_mode),stop_loss_mode=str(stop_loss_mode),min_sl_points=float(min_sl_points),max_sl_points=float(max_sl_points),adaptive_sl_threshold=float(adaptive_sl_threshold),adaptive_sl_range_fraction=float(adaptive_sl_range_fraction),level_mode=str(level_mode))
+                trades,equity,signals=run_backtest(data,int(max_trades),str(entry_mode),float(sl_buffer),float(rr),float(min_entry_body),float(gap_threshold),str(cutoff),progress_callback=backtest_progress,min_momentum_body=float(min_momentum_body),breakout_confirm_candles=int(breakout_confirm_candles),profit_booking_mode=str(profit_booking_mode),stop_loss_mode=str(stop_loss_mode),min_sl_points=float(min_sl_points),max_sl_points=float(max_sl_points),adaptive_sl_threshold=float(adaptive_sl_threshold),adaptive_sl_range_fraction=float(adaptive_sl_range_fraction),level_mode=str(level_mode),body_threshold_mode=str(body_threshold_mode),atr_period=int(atr_period),atr_entry_multiplier=float(atr_entry_multiplier),atr_momentum_multiplier=float(atr_momentum_multiplier))
                 bt_progress.progress(100, text="Backtest progress: 100% — complete")
                 bt_status.success("Backtest finished. Preparing performance report…")
                 if trades.empty:
