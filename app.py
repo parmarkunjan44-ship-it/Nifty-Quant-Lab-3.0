@@ -1119,12 +1119,12 @@ def build_signals(df, gap_threshold=50.0, cutoff="11:00", min_entry_body=20.0, m
                     break
                 if gap_mode == "gap_up" and float(r.close) < opening_body_low:
                     body, _, _ = candle_parts(r)
-                    if body >= float(min_entry_body) and _entry_wick_pass(r, "SHORT"):
+                    if body >= entry_threshold and _entry_wick_pass(r, "SHORT"):
                         selected = (i, "SHORT", "Gap-up reversal", "Close below first 5-minute candle body low; minimum body and directional wick filters passed", "signal")
                         break
                 if gap_mode == "gap_down" and float(r.close) > opening_body_high:
                     body, _, _ = candle_parts(r)
-                    if body >= float(min_entry_body) and _entry_wick_pass(r, "LONG"):
+                    if body >= entry_threshold and _entry_wick_pass(r, "LONG"):
                         selected = (i, "LONG", "Gap-down reversal", "Close above first 5-minute candle body high; minimum body and directional wick filters passed", "signal")
                         break
         else:
@@ -1148,7 +1148,7 @@ def build_signals(df, gap_threshold=50.0, cutoff="11:00", min_entry_body=20.0, m
                     directional = ((side == "LONG" and close > float(r.open)) or
                                    (side == "SHORT" and close < float(r.open)))
                     # Independent immediate momentum setup on the first breakout candle.
-                    if (body >= float(min_momentum_body) and body >= float(min_entry_body)
+                    if (body >= momentum_threshold and body >= entry_threshold
                             and directional and _entry_wick_pass(r, side)):
                         selected = (i, side,
                                     "PDH momentum" if side == "LONG" else "PDL momentum",
@@ -1177,7 +1177,7 @@ def build_signals(df, gap_threshold=50.0, cutoff="11:00", min_entry_body=20.0, m
                         continue
 
                 body, _, _ = candle_parts(r)
-                if body < float(min_entry_body) or not _entry_wick_pass(r, side):
+                if body < entry_threshold or not _entry_wick_pass(r, side):
                     continue
 
                 # First qualifying candle is classified as continuation or trap.
@@ -1215,10 +1215,10 @@ def build_signals(df, gap_threshold=50.0, cutoff="11:00", min_entry_body=20.0, m
                     i, pi = ids[pos], ids[pos-1]
                     r, pr = x.loc[i], x.loc[pi]
                     body, _, _ = candle_parts(r)
-                    if pr.close > pdh and r.close < pdh and body >= float(min_entry_body) and _entry_wick_pass(r, "SHORT"):
+                    if pr.close > pdh and r.close < pdh and body >= entry_threshold and _entry_wick_pass(r, "SHORT"):
                         selected = (i, "SHORT", "PDH trap", "Previous candle closed above PDH; current candle closed below PDH; minimum body and directional wick filters passed", "signal")
                         break
-                    if pr.close < pdl and r.close > pdl and body >= float(min_entry_body) and _entry_wick_pass(r, "LONG"):
+                    if pr.close < pdl and r.close > pdl and body >= entry_threshold and _entry_wick_pass(r, "LONG"):
                         selected = (i, "LONG", "PDL trap", "Previous candle closed below PDL; current candle closed above PDL; minimum body and directional wick filters passed", "signal")
                         break
 
@@ -1228,10 +1228,10 @@ def build_signals(df, gap_threshold=50.0, cutoff="11:00", min_entry_body=20.0, m
                     i, pi = ids[pos], ids[pos-1]
                     r, pr = x.loc[i], x.loc[pi]
                     body, _, _ = candle_parts(r)
-                    if pr.close > pdh and r.low <= pdh and r.close > pdh and body >= float(min_entry_body) and _entry_wick_pass(r, "LONG"):
+                    if pr.close > pdh and r.low <= pdh and r.close > pdh and body >= entry_threshold and _entry_wick_pass(r, "LONG"):
                         selected = (i, "LONG", "Small-gap PDH support", "Retest touched PDH and closed above; minimum body and directional wick filters passed", "signal")
                         break
-                    if pr.close < pdl and r.high >= pdl and r.close < pdl and body >= float(min_entry_body) and _entry_wick_pass(r, "SHORT"):
+                    if pr.close < pdl and r.high >= pdl and r.close < pdl and body >= entry_threshold and _entry_wick_pass(r, "SHORT"):
                         selected = (i, "SHORT", "Small-gap PDL resistance", "Retest touched PDL and closed below; minimum body and directional wick filters passed", "signal")
                         break
         if selected:
@@ -1242,7 +1242,7 @@ def build_signals(df, gap_threshold=50.0, cutoff="11:00", min_entry_body=20.0, m
             selected_row = x.loc[i]
             selected_body, _, _ = candle_parts(selected_row)
             # Final safety gate: no setup may bypass candle color, wick, or body filters.
-            if (selected_body < float(min_entry_body)
+            if (selected_body < entry_threshold
                     or not _entry_wick_pass(selected_row, side)):
                 continue
             x.at[i, "signal"] = side
